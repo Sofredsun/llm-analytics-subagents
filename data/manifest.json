@@ -1,0 +1,66 @@
+{
+  "dataset": "Our World in Data — Energy (legacy)",
+  "status": "prepared",
+  "csv_url": "https://owid-public.owid.io/data/energy/owid-energy-data.csv",
+  "codebook_url": "https://github.com/owid/energy-data/blob/master/owid-energy-codebook.csv",
+  "input_mode": "local_csv",
+  "download_date": "2026-12-14",
+  "download_date_status": "known",
+  "output_csv": "energy_deu_fra_pol_2010_2023.csv",
+  "period": {
+    "start_year": 2010,
+    "end_year": 2023,
+    "inclusive": true
+  },
+  "filter": {
+    "iso_codes": [
+      "DEU",
+      "FRA",
+      "POL"
+    ]
+  },
+  "fields": {
+    "country": {
+      "description": "Название страны"
+    },
+    "iso_code": {
+      "description": "Трёхбуквенный код страны ISO 3166-1"
+    },
+    "year": {
+      "description": "Год наблюдения"
+    },
+    "electricity_generation": {
+      "description": "Общая выработка электроэнергии",
+      "unit": "ТВт·ч"
+    },
+    "coal_share_elec": {
+      "description": "Доля выработки из угля",
+      "unit": "%"
+    },
+    "gas_share_elec": {
+      "description": "Доля выработки из газа",
+      "unit": "%"
+    },
+    "nuclear_share_elec": {
+      "description": "Доля атомной генерации",
+      "unit": "%"
+    },
+    "renewables_share_elec": {
+      "description": "Доля генерации из возобновляемых источников",
+      "unit": "%"
+    }
+  },
+  "checks": {
+    "required_columns_present": true,
+    "unique_country_year_pairs": true,
+    "expected_pairs": 42,
+    "actual_pairs": 42,
+    "missing_values": {
+      "electricity_generation": 0,
+      "coal_share_elec": 0,
+      "gas_share_elec": 0,
+      "nuclear_share_elec": 0,
+      "renewables_share_elec": 0
+    }
+  }
+}
