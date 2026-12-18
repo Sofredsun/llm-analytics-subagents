@@ -1,6 +1,11 @@
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, HttpUrl, JsonValue, TypeAdapter
+from pydantic import BaseModel, ConfigDict, Field, HttpUrl, JsonValue, TypeAdapter, model_validator
+
+Name = Annotated[str, Field(min_length=1)]
+Scalar = str | int | float | bool | None
+Year = Annotated[int, Field(ge=1, le=9999)]
+Statistic = Literal["mean", "sum", "median", "min", "max", "count"]
 
 Role = Literal["data_analyst", "web_researcher"]
 
@@ -18,6 +23,9 @@ class Assignment(Message):
     inputs: dict[str, JsonValue] = Field(default_factory=dict)
     links: list[HttpUrl] = Field(default_factory=list)
     result_refs: list[str] = Field(default_factory=list)
+    full_report: bool = Field(
+        default=False, description="For a full analytical report, request at least two distinct chart types.",
+    )
 
 
 class ToolCall(Message):
@@ -27,11 +35,24 @@ class ToolCall(Message):
     rationale: str = Field(min_length=1, max_length=240)
 
 
+class Finding(Message):
+    text: Name
+    fact_ids: list[Name] = Field(min_length=1)
+
+
+class AnalysisNarrative(Message):
+    selection_description: Name
+    findings: list[Finding]
+    limitations: list[Name]
+    research_questions: list[Name]
+
+
 class Complete(Message):
     action: Literal["complete"]
     summary: str = Field(min_length=1)
     status: Literal["ok", "partial"]
     rationale: str = Field(min_length=1, max_length=240)
+    analysis: AnalysisNarrative | None = None
 
 
 CHILD_ACTION = TypeAdapter(Annotated[ToolCall | Complete, Field(discriminator="action")])
@@ -65,6 +86,151 @@ class AnalysisResult(Message):
     missing_values: dict[str, int]
 
 
+class YearRange(Message):
+    start: Year
+    end: Year
+
+    @model_validator(mode="after")
+    def check_order(self):
+        if self.end < self.start:
+            raise ValueError("end must be at least start")
+        return self
+
+
+class Selection(Message):
+    filters: dict[Name, list[Scalar]] = Field(
+        default_factory=dict, description="Exact allowed values per column. Columns combine with AND.",
+    )
+    year_range: YearRange | None = Field(default=None, description="Inclusive bounds on year.")
+
+
+class InspectRequest(Message):
+    sample_size: int = Field(default=5, ge=0, le=10)
+
+
+class ColumnProfile(Message):
+    name: str
+    dtype: str
+    missing: int
+    unit: str | None = None
+
+
+class CsvInspection(Message):
+    source: str
+    row_count: int
+    columns: list[ColumnProfile]
+    countries: list[dict[str, Scalar]]
+    years: list[int]
+    sample: list[dict[str, Scalar]]
+
+
+class AggregateRequest(Message):
+    selection: Selection = Field(default_factory=Selection)
+    group_by: list[Name] = Field(default_factory=list, max_length=4)
+    metrics: list[Name] = Field(default_factory=list, max_length=12, description="Omit for a filtered sample.")
+    statistic: Statistic = "mean"
+    units: dict[Name, Name] = Field(
+        default_factory=dict, description="Custom units for columns without a known unit. % assumes a 0–100 scale.",
+    )
+    sample_size: int = Field(default=0, ge=0, le=10)
+    limit: int = Field(default=60, ge=1, le=150, description="Maximum number of returned facts.")
+
+
+class CompareRequest(AggregateRequest):
+    metrics: list[Name] = Field(min_length=1, max_length=12)
+    baseline: YearRange
+    target: YearRange
+    limit: int = Field(default=12, ge=1, le=50, description="Maximum number of compared metric/group pairs.")
+
+
+class PlotRequest(Message):
+    selection: Selection = Field(default_factory=Selection)
+    kind: Literal["line", "grouped_bar"]
+    x: Name
+    series: Name | None = None
+    metrics: list[Name] = Field(min_length=1, max_length=12, description="Metrics must use the same unit.")
+    statistic: Statistic = "mean"
+    units: dict[Name, Name] = Field(default_factory=dict)
+    title: Name
+    x_label: Name
+    y_label: Name = Field(description="Axis label without units; the plot adds the metric unit.")
+    caption: Name
+    metric_labels: dict[Name, Name] = Field(default_factory=dict)
+    legend_title: Name | None = None
+
+
+class Coverage(Message):
+    selection: Selection
+    row_count: int
+    years: list[int]
+    missing_years: list[int]
+    unavailable_values: dict[str, list[Scalar]]
+    missing_columns: list[str]
+    missing_values: dict[str, int]
+
+
+class Calculation(Message):
+    coverage: Coverage
+    group_by: list[str]
+    metrics: list[str]
+    statistic: Statistic
+    baseline: YearRange | None = None
+    target: YearRange | None = None
+
+
+class NumericFact(Message):
+    id: str
+    metric: str
+    statistic: Statistic
+    value: float
+    unit: str
+    group: dict[str, Scalar]
+    years: list[int]
+    compared_to_years: list[int] = Field(default_factory=list)
+    rank: int | None = None
+
+
+class PeriodGap(Message):
+    metric: str
+    group: dict[str, Scalar]
+    period: Literal["baseline", "target"]
+    missing_years: list[int]
+    missing_values: int
+
+
+class CalculationResult(Message):
+    calculation: Calculation
+    facts: list[NumericFact] = Field(default_factory=list)
+    gaps: list[PeriodGap] = Field(default_factory=list)
+    sample: list[dict[str, Scalar]] = Field(default_factory=list)
+    limitations: list[str] = Field(default_factory=list)
+
+
+class Chart(Message):
+    id: str
+    path: str
+    kind: Literal["line", "grouped_bar"]
+    title: str
+    caption: str
+    unit: str
+    calculation: Calculation
+
+
+class PlotResult(Message):
+    coverage: Coverage
+    chart: Chart | None = None
+    limitations: list[str] = Field(default_factory=list)
+
+
+class AnalystReport(Message):
+    source: str
+    narrative: AnalysisNarrative | None = None
+    calculations: list[Calculation]
+    facts: list[NumericFact]
+    charts: list[Chart]
+    limitations: list[str]
+
+
 class SearchQuery(Message):
     query: str = Field(min_length=1, max_length=400)
 
@@ -86,7 +252,7 @@ Status = Literal["ok", "partial", "error", "limit"]
 class ToolResult(Message):
     id: str
     tool: str
-    value: AnalysisResult | SearchResult | PageResult
+    value: AnalysisResult | CsvInspection | CalculationResult | PlotResult | SearchResult | PageResult
 
 
 class ChildResult(Message):
@@ -97,6 +263,7 @@ class ChildResult(Message):
     reason: str
     summary: str | None = None
     results: list[ToolResult]
+    analysis: AnalystReport | None = None
 
 
 class RunResult(Message):

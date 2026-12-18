@@ -9,14 +9,15 @@ import pandas as pd
 from openai import OpenAI
 from pydantic import BaseModel, ValidationError
 
+from .analysis import CsvAnalysis, assemble_analysis
 from .config import Settings
 from .journal import Journal
 from .roles import ROLES, dispatch
 from .schema import (
-    CHILD_ACTION, Assignment, ChildResult, Complete, FinalizeReport, RunResult,
-    Status, ToolCall, ToolResult,
+    CHILD_ACTION, AnalysisResult, Assignment, ChildResult, Complete, FinalizeReport,
+    Finding, RunResult, Status, ToolCall, ToolResult,
 )
-from .tools import METRIC_UNITS, analyze, read_page, search
+from .tools import analyze, read_page, search
 
 Model = Callable[[str, list[dict[str, str]]], str]
 
@@ -49,7 +50,9 @@ class _Session:
         action_schema = (
             CHILD_ACTION.json_schema() if self.child_id else ToolCall.model_json_schema()
         )
-        tools = {name: spec.arguments.model_json_schema() for name, spec in role.tools.items()}
+        tools = {
+            name: spec.arguments.model_json_schema() for name, spec in role.tools.items() if spec.advertised
+        }
         prompt = (
             f"{role.purpose}\n{role.prompt}\n"
             "На каждом шаге верни ровно один JSON-объект без Markdown. "
@@ -73,6 +76,18 @@ class _UnknownResultReference(ValueError):
 
 
 class _EmptyChildResult(ValueError):
+    pass
+
+
+class _AnalysisNarrativeRequired(ValueError):
+    pass
+
+
+class _UnknownFactReference(ValueError):
+    pass
+
+
+class _IncompleteFullAnalysis(ValueError):
     pass
 
 
@@ -104,12 +119,8 @@ class Coordinator:
     def run(self, csv_path: Path, request: str, output_dir: Path) -> RunResult:
         if not request.strip():
             raise ValueError("A nonempty natural-language request is required.")
-        frame = pd.read_csv(csv_path)
-        profile = {
-            "countries": json.loads(frame[["country", "iso_code"]].drop_duplicates().to_json(orient="records")),
-            "years": sorted(frame["year"].dropna().unique().tolist()),
-            "metrics": {field: unit for field, unit in METRIC_UNITS.items() if field in frame.columns},
-        }
+        csv = CsvAnalysis(pd.read_csv(csv_path), csv_path.name)
+        profile = csv.profile()
         output_dir.mkdir(parents=True, exist_ok=True)
         parent_id = uuid4().hex
         journal = Journal(output_dir, (
@@ -127,7 +138,7 @@ class Coordinator:
             if set(assignment.result_refs).difference(previous):
                 raise _UnknownResultReference
             inputs = [previous[ref].model_dump(mode="json") for ref in assignment.result_refs]
-            child = self._delegate(parent, assignment, inputs, frame, profile, output_dir)
+            child = self._delegate(parent, assignment, inputs, csv, profile, output_dir)
             children.append(child)
             return child
 
@@ -148,7 +159,7 @@ class Coordinator:
 
     def _delegate(
         self, parent: _Session, assignment: Assignment, inputs: list[dict],
-        frame: pd.DataFrame, profile: dict, output_dir: Path,
+        csv: CsvAnalysis, profile: dict, output_dir: Path,
     ) -> ChildResult:
         child_id = uuid4().hex
         child = _Session(assignment.assignee, parent.parent_id, parent.journal, child_id)
@@ -157,13 +168,19 @@ class Coordinator:
         def analyze_csv(plan):
             chart_dir = output_dir / child_id / uuid4().hex
             chart_dir.mkdir(parents=True)
-            result = analyze(frame, plan, chart_dir)
+            result = analyze(csv.frame, plan, chart_dir)
             result.chart = (chart_dir / result.chart).relative_to(output_dir).as_posix()
             return result
 
         if assignment.assignee == "data_analyst":
             context["csv_profile"] = profile
-            handlers = {"analyze": analyze_csv}
+            handlers = {
+                "inspect_csv": csv.inspect,
+                "aggregate": csv.aggregate,
+                "compare_periods": csv.compare,
+                "plot": lambda request: csv.plot(request, output_dir, child_id),
+                "analyze": analyze_csv,
+            }
         else:
             provider = self.settings.search_provider if self.settings else "disabled"
             handlers = {"search": lambda args: search(provider, args.query), "read_page": read_page}
@@ -171,15 +188,20 @@ class Coordinator:
         child.start(context)
         child.record("child_started", assignment=context["assignment"], referenced_results=inputs)
         results: list[ToolResult] = []
-        complete, status, reason = self._drive(child, handlers, results)
+        complete, status, reason = self._drive(child, handlers, results, full_report=assignment.full_report)
         if isinstance(complete, Complete):
             status = complete.status
         elif results:
             status = "partial"
+        analysis = None
+        if assignment.assignee == "data_analyst":
+            narrative = complete.analysis if isinstance(complete, Complete) else None
+            if narrative or not results or any(not isinstance(item.value, AnalysisResult) for item in results):
+                analysis = assemble_analysis(csv.source, results, narrative)
         result = ChildResult(
             parent_id=parent.parent_id, session_id=child_id, assignment=assignment,
             status=status, reason=reason,
-            summary=complete.summary if isinstance(complete, Complete) else None, results=results,
+            summary=complete.summary if isinstance(complete, Complete) else None, results=results, analysis=analysis,
         )
         child.record(
             "child_finished", status=result.status, reason=reason, summary=result.summary,
@@ -189,6 +211,7 @@ class Coordinator:
 
     def _drive(
         self, session: _Session, handlers: dict[str, Callable], results: list[ToolResult] | None = None,
+        *, full_report: bool = False,
     ) -> tuple[BaseModel | None, Status, str]:
         calls = failures = 0
         for step in range(1, self.limits.model_steps + 1):
@@ -201,6 +224,8 @@ class Coordinator:
                 if isinstance(action, Complete):
                     if action.status == "ok" and not results:
                         raise _EmptyChildResult
+                    if session.role == "data_analyst":
+                        self._validate_analysis(action, results, full_report)
                     session.record("decision", step=step, action="complete", rationale=action.rationale)
                     return action, action.status, "completed"
                 json.dumps(action.arguments, allow_nan=False)
@@ -217,7 +242,7 @@ class Coordinator:
                 code = type(error).__name__.lstrip("_")
                 feedback = {"error": code}
                 if isinstance(error, ValidationError):
-                    fields = ToolCall.model_fields.keys() | Complete.model_fields.keys()
+                    fields = ToolCall.model_fields.keys() | Complete.model_fields.keys() | Finding.model_fields.keys()
                     if call and call.tool in ROLES[session.role].tools:
                         tool = ROLES[session.role].tools[call.tool]
                         fields.update(tool.arguments.model_fields, tool.result.model_fields)
@@ -265,6 +290,21 @@ class Coordinator:
                 _message("user", {"tool": call.tool, "result": payload}),
             ])
         return None, "limit", "model_step_limit"
+
+    @staticmethod
+    def _validate_analysis(action: Complete, results: list[ToolResult], full_report: bool) -> None:
+        if action.analysis is None:
+            if full_report or any(not isinstance(item.value, AnalysisResult) for item in results):
+                raise _AnalysisNarrativeRequired
+            return
+        report = assemble_analysis("", results, action.analysis)
+        known_ids = {fact.id for fact in report.facts}
+        if any(set(finding.fact_ids).difference(known_ids) for finding in action.analysis.findings):
+            raise _UnknownFactReference
+        if action.status == "ok" and full_report and (
+            not action.analysis.findings or len({chart.kind for chart in report.charts}) < 2
+        ):
+            raise _IncompleteFullAnalysis
 
     @staticmethod
     def _record_tool(session: _Session, call: ToolCall, step: int, status: Status, **details) -> None:
