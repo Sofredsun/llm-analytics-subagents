@@ -17,8 +17,8 @@ from .reporting import Evidence, csv_manifest, render_report
 from .roles import ROLES, dispatch
 from .schema import (
     CHILD_ACTION, AnalysisResult, Assignment, CalculationResult, ChildResult, Complete, FinalizeReport,
-    Finding, InspectRequest, PageResult, PlotResult, ResearchNarrative, ResearchReport, ResearchSource, RunResult, Status,
-    ToolCall, ToolResult, WebFinding,
+    Finding, InspectRequest, PageResult, PlotResult, ResearchNarrative, ResearchReport, ResearchSource, RunResult,
+    SearchResult, Status, ToolCall, ToolResult, WebFinding,
 )
 from .tools import analyze, read_page, search
 from .web import WebToolError
@@ -256,7 +256,10 @@ class Coordinator:
                 original = chain[0].assignment
                 if original.assignee != assignment.assignee:
                     raise _InvalidContinuation
-                reusable = (PageResult,) if assignment.assignee == "web_researcher" else (CalculationResult, PlotResult)
+                reusable = (
+                    (SearchResult, PageResult) if assignment.assignee == "web_researcher"
+                    else (CalculationResult, PlotResult)
+                )
                 for earlier in chain:
                     refs.extend(earlier.assignment.result_refs)
                     analysis_refs.extend(earlier.assignment.analysis_fact_ids)

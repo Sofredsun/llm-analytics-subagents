@@ -2,6 +2,7 @@ import json
 import math
 from itertools import groupby
 from pathlib import Path
+from textwrap import fill
 from uuid import uuid4
 
 import pandas as pd
@@ -257,6 +258,8 @@ class CsvAnalysis:
         for group, rows in _groups(frame, [request.series] if request.series else []):
             for metric in metrics:
                 label = request.metric_labels.get(metric, metric)
+                if metric == "renewables_share_elec" and label.casefold().strip(" ,()%") == "вэс":
+                    label = "ВИЭ"
                 values = _numeric(rows[metric]).groupby(rows[request.x]).agg(
                     lambda values: _statistic(values, request.statistic)
                 ).dropna()
@@ -298,7 +301,7 @@ class CsvAnalysis:
         if request.kind == "grouped_bar":
             labels = [f"{value:g}" if request.x == "year" else str(value) for value in categories]
             axes.set_xticks(range(len(categories)), labels, rotation=30 if len(categories) > 6 else 0)
-        axes.set(title=request.title, xlabel=request.x_label, ylabel=f"{request.y_label} ({unit})")
+        axes.set(title=fill(request.title, width=72), xlabel=request.x_label, ylabel=f"{request.y_label} ({unit})")
         axes.grid(axis="y", alpha=0.25)
         if len(series) > 1 or request.series:
             axes.legend(title=request.legend_title)

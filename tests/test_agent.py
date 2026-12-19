@@ -421,7 +421,7 @@ def test_followup_research_can_cite_pages_passed_by_coordinator(run_fake):
 
 
 @pytest.mark.parametrize("unrelated_partial", [False, True])
-def test_continuation_reuses_pages_and_only_resolves_its_own_assignment(run_fake, unrelated_partial):
+def test_continuation_reuses_web_results_and_only_resolves_its_own_assignment(run_fake, unrelated_partial):
     urls = [f"https://example.org/recovery-{index}" for index in range(3)]
     original_task = "Проверь три внешних источника."
 
@@ -433,24 +433,34 @@ def test_continuation_reuses_pages_and_only_resolves_its_own_assignment(run_fake
         context = json.loads(history[1]["content"])
         assert context["original_assignment"]["task"] == original_task
         assert context["assignment"]["full_report"] is True
-        return finish_research(*(item["id"] for item in context["referenced_results"]), last_result_id(history))
+        pages = [item["id"] for item in context["referenced_results"] if item["tool"] == "read_page"]
+        return finish_research(*pages, last_result_id(history))
+
+    def read_last_search_hit(history):
+        context = json.loads(history[1]["content"])
+        search, = [item for item in context["referenced_results"] if item["tool"] == "search"]
+        return call("read_page", url=search["value"]["hits"][-1]["url"])
 
     independent = [delegate("data_analyst"), {**finish(), "status": "partial"}] if unrelated_partial else []
     result, _, events = run_fake(
         *independent,
         delegate("web_researcher", original_task, full_report=True),
+        call("search", query="Источники для проверки"),
         call("read_page", url=urls[0]),
         lambda history: finish_research(last_result_id(history), status="partial", gaps=["Два источника ещё нужны."]),
         continue_research, call("read_page", url=urls[1]),
         lambda history: finish_research(last_result_id(history), status="partial", gaps=["Нужен третий источник."]),
-        continue_research, call("read_page", url=urls[2]), complete_research, finalize(),
+        continue_research, read_last_search_hit, complete_research, finalize(),
+        tools={"search": lambda args: {
+            "query": args.query, "hits": [{"title": "Материал", "url": url, "snippet": ""} for url in urls],
+        }},
     )
     first, second, completed = result.children[-3:]
     assert result.status == "partial"
     assert result.reason == ("child_incomplete" if unrelated_partial else "report_incomplete")
     assert [first.status, second.status, completed.status] == ["partial", "partial", "ok"]
     assert [str(source.url) for source in completed.research.sources] == urls
-    assert completed.assignment.result_refs == [first.results[0].id, second.results[0].id]
+    assert completed.assignment.result_refs == [*(item.id for item in first.results), second.results[0].id]
     assert result.resolved_by == {first.session_id: completed.session_id, second.session_id: completed.session_id}
     assert events[-1]["resolved_by"] == result.resolved_by
 
