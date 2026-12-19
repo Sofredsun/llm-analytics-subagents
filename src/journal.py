@@ -1,6 +1,8 @@
 import json
 import re
+from datetime import datetime, timezone
 from pathlib import Path
+from typing import Callable
 
 SENSITIVE_KEY = re.compile(
     r"authorization|cookie|password|passwd|secret|credential|api[-_ ]?key|"
@@ -16,9 +18,12 @@ INLINE_SECRET = re.compile(
 
 
 class Journal:
-    def __init__(self, directory: Path, secrets: tuple[str, ...]):
+    def __init__(
+        self, directory: Path, secrets: tuple[str, ...], *, on_event: Callable[[dict], None] | None = None,
+    ):
         self.directory = directory
         self.secrets = tuple(sorted(set(filter(None, secrets)), key=len, reverse=True))
+        self.on_event = on_event
         with (directory / "delegation.jsonl").open("x", encoding="utf-8"):
             pass
 
@@ -40,9 +45,14 @@ class Journal:
         return value
 
     def record(self, event: str, parent_id: str, child_id: str | None = None, **details) -> None:
-        payload = self._clean({"event": event, "parent_id": parent_id, "child_id": child_id, **details})
+        payload = self._clean({
+            "timestamp": datetime.now(timezone.utc).isoformat(timespec="milliseconds"),
+            "event": event, "parent_id": parent_id, "child_id": child_id, **details,
+        })
         with (self.directory / "delegation.jsonl").open("a", encoding="utf-8") as target:
             target.write(json.dumps(payload, ensure_ascii=False, separators=(",", ":"), allow_nan=False) + "\n")
+        if self.on_event is not None:
+            self.on_event(payload)
 
     def save_result(self, result: dict) -> None:
         (self.directory / "result.json").write_text(

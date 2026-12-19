@@ -20,14 +20,14 @@ class Settings:
     base_url: str
     api_key: str = field(repr=False)
     model: str
-    search_provider: Literal["brave", "disabled"]
+    search_provider: Literal["srezai", "disabled"]
 
     @classmethod
     def from_env(cls) -> "Settings":
         load_dotenv(ROOT / ".env")
-        provider = os.getenv("WEB_SEARCH_PROVIDER", "brave").strip().lower()
-        if provider not in ("brave", "disabled"):
-            raise ValueError("WEB_SEARCH_PROVIDER must be brave or disabled.")
+        provider = os.getenv("WEB_SEARCH_PROVIDER", "srezai").strip().lower()
+        if provider not in ("srezai", "disabled"):
+            raise ValueError("WEB_SEARCH_PROVIDER must be srezai or disabled.")
         return cls(
             base_url=required_env("LITELLM_BASE_URL"),
             api_key=required_env("LITELLM_API_KEY"),

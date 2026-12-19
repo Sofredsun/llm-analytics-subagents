@@ -1,14 +1,12 @@
 import json
 from pathlib import Path
-from urllib.parse import urlencode
-from urllib.request import Request, urlopen
 
 import pandas as pd
 from matplotlib.backends.backend_agg import FigureCanvasAgg
 from matplotlib.figure import Figure
 
-from .config import required_env
-from .schema import AnalysisPlan, AnalysisResult, PageRequest, PageResult, SearchHit, SearchResult
+from .schema import AnalysisPlan, AnalysisResult
+from .web import read_page as read_page, search as search
 
 METRIC_UNITS = {
     "electricity_generation": "ТВт·ч",
@@ -49,35 +47,3 @@ def analyze(frame: pd.DataFrame, plan: AnalysisPlan, output_dir: Path) -> Analys
         rows=json.loads(selected.to_json(orient="records")),
         missing_values=selected[metrics].isna().sum().to_dict(),
     )
-
-
-class SearchUnavailable(RuntimeError):
-    pass
-
-
-class PageReadingUnavailable(RuntimeError):
-    pass
-
-
-def read_page(request: PageRequest) -> PageResult:
-    """Точка подключения транспорта чтения страниц на следующем этапе."""
-    raise PageReadingUnavailable("Чтение страниц пока не подключено.")
-
-
-def search(provider: str, query: str) -> SearchResult:
-    if provider == "disabled":
-        raise SearchUnavailable("Веб-поиск отключён для этого запуска.")
-    if provider != "brave":
-        raise ValueError(f"Unsupported search provider: {provider}")
-    params = urlencode({"q": query, "count": 5})
-    request = Request(
-        f"https://api.search.brave.com/res/v1/web/search?{params}",
-        headers={"Accept": "application/json", "X-Subscription-Token": required_env("BRAVE_SEARCH_API_KEY")},
-    )
-    with urlopen(request, timeout=20) as response:
-        payload = json.load(response)
-    hits = [
-        SearchHit(title=hit["title"], url=hit["url"], snippet=hit.get("description", ""))
-        for hit in payload.get("web", {}).get("results", [])
-    ]
-    return SearchResult(query=query, hits=hits)

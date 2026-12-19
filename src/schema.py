@@ -1,3 +1,4 @@
+from datetime import date
 from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, HttpUrl, JsonValue, TypeAdapter, model_validator
@@ -23,8 +24,12 @@ class Assignment(Message):
     inputs: dict[str, JsonValue] = Field(default_factory=dict)
     links: list[HttpUrl] = Field(default_factory=list)
     result_refs: list[str] = Field(default_factory=list)
+    continuation_of: Name | None = Field(
+        default=None, description="Session ID of the incomplete assignment this delegate call continues.",
+    )
     full_report: bool = Field(
-        default=False, description="For a full analytical report, request at least two distinct chart types.",
+        default=False,
+        description="Full report: two chart types for analysis, three distinct relevant pages for research.",
     )
 
 
@@ -47,12 +52,25 @@ class AnalysisNarrative(Message):
     research_questions: list[Name]
 
 
+class WebFinding(Message):
+    text: Name
+    relevance: Name
+    page_ids: list[Name] = Field(min_length=1, description="IDs from successful read_page results.")
+
+
+class ResearchNarrative(Message):
+    findings: list[WebFinding]
+    hypotheses: list[WebFinding]
+    gaps: list[Name]
+
+
 class Complete(Message):
     action: Literal["complete"]
     summary: str = Field(min_length=1)
     status: Literal["ok", "partial"]
     rationale: str = Field(min_length=1, max_length=240)
     analysis: AnalysisNarrative | None = None
+    research: ResearchNarrative | None = None
 
 
 CHILD_ACTION = TypeAdapter(Annotated[ToolCall | Complete, Field(discriminator="action")])
@@ -69,8 +87,21 @@ class PageRequest(Message):
 
 class PageResult(Message):
     url: HttpUrl
-    title: str
-    text: str
+    title: Name
+    text: Name
+    published_on: date | None = None
+    truncated: bool = False
+
+
+class ResearchSource(Message):
+    page_id: Name
+    url: HttpUrl
+    title: Name
+    published_on: date | None = None
+
+
+class ResearchReport(ResearchNarrative):
+    sources: list[ResearchSource]
 
 
 class AnalysisPlan(Message):
@@ -232,12 +263,12 @@ class AnalystReport(Message):
 
 
 class SearchQuery(Message):
-    query: str = Field(min_length=1, max_length=400)
+    query: str = Field(min_length=1, max_length=300)
 
 
 class SearchHit(Message):
-    title: str
-    url: str
+    title: Name
+    url: HttpUrl
     snippet: str
 
 
@@ -264,6 +295,7 @@ class ChildResult(Message):
     summary: str | None = None
     results: list[ToolResult]
     analysis: AnalystReport | None = None
+    research: ResearchReport | None = None
 
 
 class RunResult(Message):
@@ -272,3 +304,4 @@ class RunResult(Message):
     reason: str
     report: FinalizeReport | None = None
     children: list[ChildResult]
+    resolved_by: dict[str, str] = Field(default_factory=dict)

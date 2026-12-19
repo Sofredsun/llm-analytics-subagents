@@ -145,20 +145,28 @@ def test_dispatch_returns_facts_and_two_plot_types_to_parent():
     plot = dict(x="year", series="iso_code", metrics=[SHARE], x_label="Год", y_label="Доля ВИЭ")
 
     def complete(history):
+        last = json.loads(history[-1]["content"])["result"]
+        if "assignment" in last:
+            return finalize()
         result = tool_value(history, "compare_periods")
         return analysis_complete(fact_ids=[fact["id"] for fact in result["facts"] if fact["rank"]])
 
     def finish(history):
         child = json.loads(history[-1]["content"])["result"]
         analysis = child["analysis"]
+        compare = next(item["value"] for item in child["results"] if item["tool"] == "compare_periods")
+        assert "facts" not in compare
+        assert set(compare["fact_ids"]) <= {fact["id"] for fact in analysis["facts"]}
         assert {chart["kind"] for chart in analysis["charts"]} == {"line", "grouped_bar"}
-        assert len(analysis["calculations"]) == 1
+        assert len(analysis["calculations"]) == 3
         assert analysis["narrative"]["research_questions"]
         return finalize()
 
     model = FakeModel(
         delegate("data_analyst", full_report=True),
         call("inspect_csv", sample_size=1),
+        call("aggregate", selection=selection, group_by=["iso_code"], metrics=[SHARE]),
+        call("aggregate", selection=selection, group_by=["year"], metrics=[SHARE]),
         call("compare_periods", selection=selection, group_by=["iso_code"], metrics=[SHARE],
              baseline={"start": 2018, "end": 2018}, target={"start": 2023, "end": 2023}),
         call("plot", **plot, kind="line", title="Динамика ВИЭ", caption="Годовые значения",
@@ -180,6 +188,50 @@ def test_dispatch_returns_facts_and_two_plot_types_to_parent():
             assert png.size == (1350, 750)
     changes = {fact.group["iso_code"]: fact.value for fact in analysis.facts if fact.rank}
     assert changes == pytest.approx({"FRA": 7.132246, "POL": 14.946188})
+
+
+def test_followup_analyst_can_cite_referenced_fact_and_reuse_chart():
+    root = ROOT / "tmp" / "pytest-runs" / uuid4().hex
+    plot = dict(x="year", series="iso_code", metrics=[SHARE], x_label="Год", y_label="Доля ВИЭ")
+
+    def delegate_followup(history):
+        first = json.loads(history[-1]["content"])["result"]
+        return delegate(
+            "data_analyst", "Дополни анализ столбчатым графиком.", continuation_of=first["session_id"],
+        )
+
+    def complete_followup(history):
+        references = json.loads(history[1]["content"])["referenced_results"]
+        calculation = next(item["value"] for item in references if item["tool"] == "aggregate")
+        return analysis_complete(fact_ids=[calculation["facts"][0]["id"]])
+
+    def finish_or_record_failure(history):
+        feedback = json.loads(history[-1]["content"]).get("previous_error")
+        if feedback:
+            return analysis_complete(status="partial")
+        return finalize()
+
+    model = FakeModel(
+        delegate("data_analyst", full_report=True),
+        call("aggregate", metrics=[SHARE]),
+        call("plot", **plot, kind="line", title="Динамика ВИЭ", caption="Годовые значения"),
+        lambda history: analysis_complete(
+            status="partial", fact_ids=[tool_value(history, "aggregate")["facts"][0]["id"]],
+        ),
+        delegate_followup,
+        call("plot", **plot, kind="grouped_bar", title="Доли ВИЭ", caption="Сравнение стран"),
+        complete_followup, finish_or_record_failure, finalize(),
+    )
+    result = Coordinator(model=model).run(CSV, "Сравнить доли ВИЭ и построить два графика.", root)
+    first, followup = result.children
+    assert result.status == followup.status == "ok"
+    assert first.status == "partial"
+    assert result.resolved_by == {first.session_id: followup.session_id}
+    assert followup.analysis.facts == first.analysis.facts
+    assert followup.analysis.narrative.findings[0].fact_ids == [first.analysis.facts[0].id]
+    assert followup.analysis.charts[0] == first.analysis.charts[0]
+    assert [chart.kind for chart in followup.analysis.charts] == ["line", "grouped_bar"]
+    assert [item.tool for item in followup.results] == ["plot"]
 
 
 def test_dispatch_rejects_invented_fact_and_requires_different_chart_types():

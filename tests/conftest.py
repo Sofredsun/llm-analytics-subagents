@@ -20,7 +20,7 @@ class FakeModel:
         decision = self.decisions.popleft()
         if callable(decision):
             decision = decision(history)
-        return json.dumps(decision, ensure_ascii=False)
+        return decision if isinstance(decision, str) else json.dumps(decision, ensure_ascii=False)
 
 
 def fake_analyze(arguments):
