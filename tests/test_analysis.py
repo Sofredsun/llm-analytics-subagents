@@ -176,7 +176,8 @@ def test_dispatch_returns_facts_and_two_plot_types_to_parent():
         complete, finish,
     )
     result = Coordinator(model=model).run(CSV, "Сравнить доли ВИЭ Франции и Польши.", root)
-    assert result.status == "ok"
+    assert result.status == "partial"
+    assert result.children[0].status == "ok"
     analysis = result.children[0].analysis
     for chart, rows in zip(analysis.charts, [12, 4], strict=True):
         assert chart.calculation.coverage.row_count == rows
@@ -224,7 +225,7 @@ def test_followup_analyst_can_cite_referenced_fact_and_reuse_chart():
     )
     result = Coordinator(model=model).run(CSV, "Сравнить доли ВИЭ и построить два графика.", root)
     first, followup = result.children
-    assert result.status == followup.status == "ok"
+    assert result.status == "partial" and followup.status == "ok"
     assert first.status == "partial"
     assert result.resolved_by == {first.session_id: followup.session_id}
     assert followup.analysis.facts == first.analysis.facts

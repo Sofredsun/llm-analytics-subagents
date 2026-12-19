@@ -5,7 +5,7 @@ from uuid import uuid4
 
 import pytest
 
-from src import __main__ as cli
+from src import cli
 from src.agent import Coordinator, Limits
 from src.config import ROOT, Settings
 from src.web import WebToolError
@@ -64,7 +64,7 @@ def test_model_selects_repeated_roles_and_passes_analysis_to_next_assignment(run
         finalize(),
     )
     first, web, second = result.children
-    assert result.status == "ok"
+    assert result.status == "partial"
     assert [child.status for child in result.children] == ["ok"] * 3
     assert len({result.parent_id, first.session_id, web.session_id, second.session_id}) == 4
     histories = {session: history for session, history in reversed(calls)}
@@ -121,7 +121,7 @@ def test_full_research_checks_references_and_number_of_opened_sources(run_fake):
         tools={"read_page": read_page},
     )
     child = result.children[0]
-    assert result.status == child.status == "ok"
+    assert result.status == "partial" and child.status == "ok"
     assert [event["error"] for event in events if event["event"] == "model_error"] == [
         "UnknownPageReference", "IncompleteResearch",
     ]
@@ -190,7 +190,7 @@ def test_model_is_told_to_complete_when_child_cannot_call_more_tools(run_fake, s
         delegate("data_analyst"), *[call("analyze", **PLAN)] * analysis_calls, complete, finalize(),
         limits=Limits(tool_calls=2, model_steps=steps),
     )
-    assert result.status == result.children[0].status == "ok"
+    assert result.status == "partial" and result.children[0].status == "ok"
 
 
 def test_tool_limit_preserves_observations_for_child_and_parent(run_fake):
@@ -206,9 +206,9 @@ def test_tool_limit_preserves_observations_for_child_and_parent(run_fake):
     assert events[-1]["reason"] == "tool_limit"
 
 
-def test_model_can_finalize_without_any_child(run_fake):
+def test_model_can_finalize_without_any_child_as_partial(run_fake):
     result, calls, _ = run_fake(finalize())
-    assert result.status == "ok"
+    assert result.status == "partial"
     assert not result.children
     assert len(calls) == 1
 
@@ -216,7 +216,7 @@ def test_model_can_finalize_without_any_child(run_fake):
 def test_model_json_in_a_single_markdown_fence_is_validated(run_fake):
     action = json.dumps(finalize(), ensure_ascii=False)
     result, calls, events = run_fake(f"```json\n{action}\n```")
-    assert result.status == "ok"
+    assert result.status == "partial" and result.report.summary == "Тестовый итог"
     assert len(calls) == 1
     assert all(event["event"] != "model_error" for event in events)
 
@@ -251,7 +251,7 @@ def test_coordinator_can_repair_finalization_using_validation_details(run_fake):
     result, _, events = run_fake(
         delegate("data_analyst"), call("analyze", **PLAN), finish(), broken, repair,
     )
-    assert result.status == "ok"
+    assert result.status == "partial"
     assert result.report.summary == "Тестовый итог"
     error = next(event for event in events if event["event"] == "model_error")
     assert {"field": "arguments", "type": "missing"} in error["validation_issues"]
@@ -413,7 +413,7 @@ def test_followup_research_can_cite_pages_passed_by_coordinator(run_fake):
         followup, call("read_page", url=urls[2]), end_followup, finalize_or_record_failure,
     )
     research = result.children[1]
-    assert result.status == research.status == "ok"
+    assert result.status == "partial" and research.status == "ok"
     assert [str(source.url) for source in research.research.sources] == urls
     assert [item.tool for item in research.results] == ["read_page"]
     assert all(item.value.text for item in result.children[0].results)
@@ -446,7 +446,8 @@ def test_continuation_reuses_pages_and_only_resolves_its_own_assignment(run_fake
         continue_research, call("read_page", url=urls[2]), complete_research, finalize(),
     )
     first, second, completed = result.children[-3:]
-    assert result.status == ("partial" if unrelated_partial else "ok")
+    assert result.status == "partial"
+    assert result.reason == ("child_incomplete" if unrelated_partial else "report_incomplete")
     assert [first.status, second.status, completed.status] == ["partial", "partial", "ok"]
     assert [str(source.url) for source in completed.research.sources] == urls
     assert completed.assignment.result_refs == [first.results[0].id, second.results[0].id]
@@ -463,9 +464,12 @@ def test_cli_streams_progress_to_stderr_before_model_returns(monkeypatch, capsys
         seen_while_running.append(capsys.readouterr())
         return json.dumps(finalize())
 
-    monkeypatch.setattr(cli.Settings, "from_env", lambda: Settings("https://example.org", "fake-key", "fake-model", "disabled"))
-    monkeypatch.setattr(cli, "Coordinator", lambda settings, **kwargs: Coordinator(settings, model=model, **kwargs))
-    monkeypatch.setattr(sys, "argv", ["src", str(csv), "Проанализируй данные.", "--output-dir", str(output_dir)])
+    monkeypatch.setattr(cli, "Coordinator", lambda **kwargs: Coordinator(model=model, **kwargs))
+    html = output_dir / "test.html"
+    monkeypatch.setattr(sys, "argv", [
+        "src.cli", "--csv", str(csv), "--query", "Проанализируй данные.",
+        "--output", str(html), "--output-dir", str(output_dir),
+    ])
     cli.main()
 
     assert len(seen_while_running) == 1
@@ -475,4 +479,5 @@ def test_cli_streams_progress_to_stderr_before_model_returns(monkeypatch, capsys
     assert "delegation.jsonl" in started.err
     finished = capsys.readouterr()
     assert "finalize_report" in finished.err
-    assert "ok (finalized)" in finished.out
+    assert "partial (report_incomplete)" in finished.out
+    assert str(html) in finished.out and html.is_file()

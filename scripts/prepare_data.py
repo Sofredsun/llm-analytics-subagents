@@ -4,6 +4,7 @@ import argparse
 import csv
 import json
 from datetime import date, datetime
+from hashlib import sha256
 from io import StringIO
 from pathlib import Path
 from typing import TextIO
@@ -95,6 +96,7 @@ def main() -> None:
 
     period = f"{args.start_year}_{args.end_year}"
     filename = f"energy_{'_'.join(codes).lower()}_{period}.csv"
+    csv_bytes = frame.to_csv(index=False, lineterminator="\n").encode("utf-8")
     missing_counts = frame[METRICS].isna().sum().to_dict()
     manifest = {
         "dataset": "Our World in Data — Energy (legacy)",
@@ -105,6 +107,7 @@ def main() -> None:
         "download_date": downloaded.isoformat() if downloaded else None,
         "download_date_status": "known" if downloaded else "unknown",
         "output_csv": filename,
+        "csv_sha256": sha256(csv_bytes).hexdigest(),
         "period": {"start_year": args.start_year, "end_year": args.end_year, "inclusive": True},
         "filter": {"iso_codes": codes},
         "fields": FIELDS,
@@ -117,7 +120,7 @@ def main() -> None:
         },
     }
     args.output_dir.mkdir(parents=True, exist_ok=True)
-    frame.to_csv(args.output_dir / filename, index=False)
+    (args.output_dir / filename).write_bytes(csv_bytes)
     (args.output_dir / "manifest.json").write_text(
         json.dumps(manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
     )

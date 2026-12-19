@@ -11,12 +11,13 @@ from openai import APITimeoutError, OpenAI
 from pydantic import BaseModel, ValidationError
 
 from .analysis import CsvAnalysis, assemble_analysis
-from .config import Settings
+from .config import ROOT, Settings
 from .journal import Journal
+from .reporting import Evidence, csv_manifest, render_report
 from .roles import ROLES, dispatch
 from .schema import (
     CHILD_ACTION, AnalysisResult, Assignment, CalculationResult, ChildResult, Complete, FinalizeReport,
-    Finding, PageResult, PlotResult, ResearchNarrative, ResearchReport, ResearchSource, RunResult, Status,
+    Finding, InspectRequest, PageResult, PlotResult, ResearchNarrative, ResearchReport, ResearchSource, RunResult, Status,
     ToolCall, ToolResult, WebFinding,
 )
 from .tools import analyze, read_page, search
@@ -69,6 +70,7 @@ class _Session:
     journal: Journal
     child_id: str | None = None
     history: list[dict[str, str]] = field(default_factory=list)
+    errors: list[str] = field(default_factory=list)
 
     def start(self, context: dict) -> None:
         role = ROLES[self.role]
@@ -98,6 +100,10 @@ class _ToolLimit(RuntimeError):
 
 
 class _UnknownResultReference(ValueError):
+    pass
+
+
+class _InvalidAnalysisReference(ValueError):
     pass
 
 
@@ -164,10 +170,10 @@ class Coordinator:
         self.child_tools = child_tools or {}
         self.on_event = on_event
         if model is None:
-            if settings is None:
-                raise ValueError("Model settings are required.")
+            settings = settings or Settings.from_env()
+            self.settings = settings
             self.client = OpenAI(
-                base_url=settings.base_url, api_key=settings.api_key, timeout=60, max_retries=0,
+                base_url=settings.base_url, api_key=settings.api_key, timeout=180, max_retries=0,
             )
             model = self._ask
         self.model = model
@@ -195,14 +201,26 @@ class Coordinator:
         finally:
             session.record("model_call", step=step, status=status, duration_ms=_elapsed_ms(started_at))
 
-    def run(self, csv_path: Path, request: str, output_dir: Path) -> RunResult:
+    def run(
+        self, csv_path: str | Path, request: str, output_dir: str | Path | None = None,
+        *, output: str | Path | None = None,
+    ) -> RunResult:
+        """Подготовить аналитический отчет на основе CSV-файла и сформулированной на естественном языке цели"""
         started_at = perf_counter()
-        if not request.strip():
+        if not isinstance(request, str) or not request.strip():
             raise ValueError("A nonempty natural-language request is required.")
-        csv = CsvAnalysis(pd.read_csv(csv_path), csv_path.name)
-        profile = csv.profile()
-        output_dir.mkdir(parents=True, exist_ok=True)
+        csv_path = Path(csv_path)
         parent_id = uuid4().hex
+        output_dir = Path(output_dir) if output_dir is not None else ROOT / "report" / "runs" / parent_id
+        html_path = Path(output) if output is not None else output_dir / "report.html"
+        if html_path.suffix.lower() != ".html" or html_path.resolve() == csv_path.resolve():
+            raise ValueError("Specify a separate .html path for the report.")
+        csv = CsvAnalysis(pd.read_csv(csv_path), csv_path.name)
+        inspection = csv.inspect(InspectRequest(sample_size=0))
+        metadata = csv_manifest(csv_path)
+        profile = csv.profile()
+        html_path.parent.mkdir(parents=True, exist_ok=True)
+        output_dir.mkdir(parents=True, exist_ok=True)
         journal = Journal(
             output_dir,
             (
@@ -213,9 +231,12 @@ class Coordinator:
             on_event=self.on_event,
         )
         parent = _Session("coordinator", parent_id, journal)
-        parent.start({"request": request, "csv_profile": profile})
-        parent.record("run_started", csv=csv_path.name, limits=vars(self.limits))
+        parent.start({"request": request, "csv_profile": profile, "budget": vars(self.limits)})
+        parent.record(
+            "run_started", csv=csv_path.name, limits=vars(self.limits), journal_path=str(output_dir / "delegation.jsonl"),
+        )
         children: list[ChildResult] = []
+        report_evidence = Evidence()
         pending: dict[str, str] = {}
         resolved_by: dict[str, str] = {}
 
@@ -226,6 +247,7 @@ class Coordinator:
             refs = list(assignment.result_refs)
             root_id = None
             original = None
+            analysis_refs = list(assignment.analysis_fact_ids)
             if assignment.continuation_of is not None:
                 root_id = pending.get(assignment.continuation_of)
                 if root_id is None:
@@ -237,14 +259,32 @@ class Coordinator:
                 reusable = (PageResult,) if assignment.assignee == "web_researcher" else (CalculationResult, PlotResult)
                 for earlier in chain:
                     refs.extend(earlier.assignment.result_refs)
+                    analysis_refs.extend(earlier.assignment.analysis_fact_ids)
                     refs.extend(item.id for item in earlier.results if isinstance(item.value, reusable))
                 assignment = assignment.model_copy(update={
                     "full_report": assignment.full_report or any(child.assignment.full_report for child in chain),
                     "result_refs": list(dict.fromkeys(refs)),
                 })
             inputs = [previous[ref] for ref in dict.fromkeys(refs)]
-            child = self._delegate(parent, assignment, inputs, csv, profile, output_dir, original=original)
+            analysis_refs = list(dict.fromkeys(analysis_refs))
+            analysis_evidence = []
+            if analysis_refs:
+                if assignment.assignee != "web_researcher" or set(analysis_refs).difference(report_evidence.facts):
+                    raise _InvalidAnalysisReference
+                analysis_evidence = [
+                    {
+                        "fact": report_evidence.facts[ref].model_dump(mode="json"),
+                        "finding": report_evidence.findings.get(ref),
+                    }
+                    for ref in analysis_refs
+                ]
+                assignment = assignment.model_copy(update={"analysis_fact_ids": analysis_refs})
+            child = self._delegate(
+                parent, assignment, inputs, csv, profile, output_dir, original=original,
+                analysis_evidence=analysis_evidence,
+            )
             children.append(child)
+            report_evidence.add(child)
             if child.status != "ok":
                 pending[child.session_id] = root_id or child.session_id
             elif root_id is not None:
@@ -254,31 +294,58 @@ class Coordinator:
                     del pending[session_id]
             return child
 
+        def report_progress() -> dict:
+            return {
+                "report_gaps": report_evidence.coverage(children),
+                "unfinished_assignments": list(pending),
+            }
+
         try:
             report, status, reason = self._drive(
-                parent, {"delegate": delegate, "finalize_report": lambda report: report},
+                parent, {"delegate": delegate, "finalize_report": report_evidence.validate},
+                report_progress=report_progress,
             )
         except KeyboardInterrupt:
             parent.record("run_finished", status="interrupted", reason="interrupted", duration_ms=_elapsed_ms(started_at))
             raise
-        if report is not None and pending:
+        images, image_gaps = report_evidence.images(output_dir)
+        gaps = [
+            *report_evidence.coverage(children, chart_ids=set(images)), *report_evidence.report_gaps(report), *image_gaps,
+        ]
+        for child in children:
+            if child.session_id in pending:
+                role = "Анализ данных" if child.assignment.assignee == "data_analyst" else "Веб-исследование"
+                details = ", ".join(dict.fromkeys([child.reason, *child.errors]))
+                gaps.append(f"Для этапа «{role}» получен неполный результат ({details}).")
+                if child.research:
+                    gaps.extend(child.research.gaps)
+        if report is None:
+            details = ", ".join(dict.fromkeys([reason, *parent.errors]))
+            gaps.append(f"Основной агент завершил работу досрочно ({details}).")
+        elif gaps:
+            reason = "child_incomplete" if pending else "report_incomplete"
+        gaps = list(dict.fromkeys(gaps))
+        if gaps:
             status = "partial"
-            reason = "child_incomplete"
-        elif report is None and any(child.results or child.summary for child in children):
-            status = "partial"
+        html_path.write_text(
+            render_report(request, inspection, metadata, report_evidence, children, report, gaps, images),
+            encoding="utf-8",
+        )
         result = RunResult(
             parent_id=parent_id, status=status, reason=reason, report=report, children=children, resolved_by=resolved_by,
+            gaps=gaps, html_path=str(html_path.resolve()), artifacts_dir=str(output_dir.resolve()),
         )
         journal.save_result(result.model_dump(mode="json"))
         parent.record(
             "run_finished", status=status, reason=reason, result_ref="result.json", duration_ms=_elapsed_ms(started_at),
-            resolved_by=resolved_by,
+            resolved_by=resolved_by, html_path=result.html_path, gaps=gaps,
         )
         return result
 
     def _delegate(
         self, parent: _Session, assignment: Assignment, inputs: list[ToolResult],
-        csv: CsvAnalysis, profile: dict, output_dir: Path, *, original: Assignment | None = None,
+        csv: CsvAnalysis, profile: dict, output_dir: Path, *, original: Assignment | None,
+        analysis_evidence: list[dict],
     ) -> ChildResult:
         started_at = perf_counter()
         child_id = uuid4().hex
@@ -290,6 +357,8 @@ class Coordinator:
         }
         if original is not None:
             context["original_assignment"] = original.model_dump(mode="json")
+        if analysis_evidence:
+            context["analysis_evidence"] = analysis_evidence
 
         def analyze_csv(plan):
             chart_dir = output_dir / child_id / uuid4().hex
@@ -314,7 +383,10 @@ class Coordinator:
             handlers = {"search": lambda args: search(provider, args.query), "read_page": read_page}
         handlers.update({name: self.child_tools[name] for name in handlers if name in self.child_tools})
         child.start(context)
-        child.record("child_started", assignment=context["assignment"], referenced_results=context["referenced_results"])
+        child.record(
+            "child_started", assignment=context["assignment"], referenced_results=context["referenced_results"],
+            analysis_evidence=analysis_evidence,
+        )
         results: list[ToolResult] = []
         try:
             complete, status, reason = self._drive(
@@ -346,17 +418,18 @@ class Coordinator:
             parent_id=parent.parent_id, session_id=child_id, assignment=assignment,
             status=status, reason=reason,
             summary=complete.summary if isinstance(complete, Complete) else None,
-            results=results, analysis=analysis, research=research,
+            results=results, analysis=analysis, research=research, errors=list(dict.fromkeys(child.errors)),
         )
         child.record(
             "child_finished", status=result.status, reason=reason, summary=result.summary,
-            result_refs=[item.id for item in results], duration_ms=_elapsed_ms(started_at),
+            result_refs=[item.id for item in results], duration_ms=_elapsed_ms(started_at), errors=result.errors,
         )
         return result
 
     def _drive(
         self, session: _Session, handlers: dict[str, Callable], results: list[ToolResult] | None = None,
         *, full_report: bool = False, evidence: tuple[ToolResult, ...] = (),
+        report_progress: Callable[[], dict] | None = None,
     ) -> tuple[BaseModel | None, Status, str]:
         calls = failures = consecutive_timeouts = 0
         for step in range(1, self.limits.model_steps + 1):
@@ -436,6 +509,7 @@ class Coordinator:
                         for issue in error.errors(include_input=False, include_context=False, include_url=False)[:5]
                     ]
                 if call is None:
+                    session.errors.append(code)
                     session.record("model_error", step=step, status="error", **feedback)
                     if isinstance(error, (APITimeoutError, TimeoutError)):
                         consecutive_timeouts += 1
@@ -475,9 +549,16 @@ class Coordinator:
                 payload = result.model_dump(mode="json")
                 self._record_tool(session, call, step, "ok", result=payload, duration_ms=tool_duration_ms)
                 return result, "ok", "finalized"
+            feedback = {"tool": call.tool, "result": payload}
+            if report_progress:
+                feedback.update(report_progress())
+                feedback["remaining_budget"] = {
+                    "tool_calls": self.limits.tool_calls - calls,
+                    "model_steps": self.limits.model_steps - step,
+                }
             session.history.extend([
                 _message("assistant", call.model_dump(mode="json")),
-                _message("user", {"tool": call.tool, "result": payload}),
+                _message("user", feedback),
             ])
         return None, "limit", "model_step_limit"
 
@@ -516,6 +597,8 @@ class Coordinator:
     ) -> None:
         if duration_ms is not None:
             details["duration_ms"] = duration_ms
+        if "error" in details:
+            session.errors.append(details["error"])
         session.record(
             "tool", step=step, tool=call.tool, arguments=call.arguments, rationale=call.rationale,
             status=status, **details,

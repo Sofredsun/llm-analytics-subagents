@@ -7,6 +7,7 @@
   "download_date": "2026-12-14",
   "download_date_status": "known",
   "output_csv": "energy_deu_fra_pol_2010_2023.csv",
+  "csv_sha256": "037d24394477029e3d940eeb6e10f9f08b26a46986dd88db55373f3ef4c188e3",
   "period": {
     "start_year": 2010,
     "end_year": 2023,

@@ -24,6 +24,10 @@ class Assignment(Message):
     inputs: dict[str, JsonValue] = Field(default_factory=dict)
     links: list[HttpUrl] = Field(default_factory=list)
     result_refs: list[str] = Field(default_factory=list)
+    analysis_fact_ids: list[Name] = Field(
+        default_factory=list,
+        description="For web research, IDs from analysis.facts. Prefer IDs cited in analyst findings.",
+    )
     continuation_of: Name | None = Field(
         default=None, description="Session ID of the incomplete assignment this delegate call continues.",
     )
@@ -76,9 +80,26 @@ class Complete(Message):
 CHILD_ACTION = TypeAdapter(Annotated[ToolCall | Complete, Field(discriminator="action")])
 
 
+class SourceStatement(Message):
+    text: Name
+    source_ids: list[Name] = Field(min_length=1, description="page_id values from research.sources.")
+
+
+class EvidenceStatement(SourceStatement):
+    fact_ids: list[Name] = Field(min_length=1, description="IDs from analysis.facts.")
+
+
 class FinalizeReport(Message):
-    summary: str = Field(min_length=1)
-    limitations: list[str] = Field(default_factory=list)
+    title: Name | None = None
+    summary: Name
+    summary_fact_ids: list[Name] = Field(default_factory=list)
+    analysis: list[Finding] = Field(default_factory=list)
+    external: list[SourceStatement] = Field(default_factory=list)
+    discussion: list[EvidenceStatement] = Field(default_factory=list)
+    hypotheses: list[EvidenceStatement] = Field(default_factory=list)
+    conclusions: list[Finding] = Field(default_factory=list)
+    limitations: list[Name] = Field(default_factory=list)
+    further_work: list[Name] = Field(default_factory=list)
 
 
 class PageRequest(Message):
@@ -296,6 +317,7 @@ class ChildResult(Message):
     results: list[ToolResult]
     analysis: AnalystReport | None = None
     research: ResearchReport | None = None
+    errors: list[str] = Field(default_factory=list)
 
 
 class RunResult(Message):
@@ -305,3 +327,6 @@ class RunResult(Message):
     report: FinalizeReport | None = None
     children: list[ChildResult]
     resolved_by: dict[str, str] = Field(default_factory=dict)
+    gaps: list[str] = Field(default_factory=list)
+    html_path: str
+    artifacts_dir: str

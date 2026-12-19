@@ -14,7 +14,7 @@ from pydantic import ValidationError
 from .config import required_env
 from .schema import PageRequest, PageResult, SearchHit, SearchQuery, SearchResult
 
-HTTP_TIMEOUT = 15
+HTTP_TIMEOUT = 30
 MAX_RESPONSE_BYTES = 2 * 1024 * 1024
 MAX_PAGE_CHARS = 9000
 MAX_TITLE_CHARS = 500
