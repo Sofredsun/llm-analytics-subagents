@@ -291,21 +291,17 @@ def test_query_with_a_role_command_remains_user_text_and_csv_origin_is_unknown(d
     assert "Our World in Data" not in doc.get_text()
 
 
-def test_notebook_runs_the_same_public_entry_point(directory, monkeypatch):
-    (directory / "data").mkdir()
-    (directory / "report").mkdir()
-    shutil.copyfile(CSV, directory / "data" / CSV.name)
+@pytest.fixture
+def offline_notebook(directory, monkeypatch):
+    shutil.copytree(ROOT / "data", directory / "data")
+    for folder in ("logs", "reports"):
+        shutil.copytree(ROOT / "report" / folder, directory / "report" / folder)
     shutil.copyfile(ROOT / "report" / "requests.json", directory / "report" / "requests.json")
-
-    def assess(history):
-        assert json.loads(history[1]["content"])["request"] == REQUESTS["full_report"]
-        return finalize()
-
-    model = FakeModel(assess)
-    monkeypatch.chdir(directory)
+    (directory / "notebooks").mkdir()
+    monkeypatch.chdir(directory / "notebooks")
     monkeypatch.syspath_prepend(str(ROOT))
     monkeypatch.setattr("src.agent.ROOT", directory)
-    monkeypatch.setattr("src.agent.Coordinator", lambda: Coordinator(model=model))
+    monkeypatch.setattr("src.agent.Coordinator", lambda: pytest.fail("Unexpected live run"))
 
     notebook_path = ROOT / "notebooks" / "demo.ipynb"
     notebook = json.loads(notebook_path.read_text(encoding="utf-8"))
@@ -313,9 +309,24 @@ def test_notebook_runs_the_same_public_entry_point(directory, monkeypatch):
     for cell in notebook["cells"]:
         if cell["cell_type"] == "code":
             exec(compile("".join(cell["source"]), str(notebook_path), "exec"), namespace)
+    return namespace
 
+
+def test_notebook_reads_saved_runs_without_tokens(offline_notebook, directory):
+    results = offline_notebook["results"]
+    assert [results[n]["status"] for n in (1, 2, 3)] == ["ok", "ok", "partial"]
+    assert not (directory / "report" / "runs").exists()
+
+
+def test_notebook_runs_the_same_public_entry_point(offline_notebook, directory, monkeypatch):
+    def assess(history):
+        assert json.loads(history[1]["content"])["request"] == REQUESTS["full_report"]
+        return finalize()
+
+    model = FakeModel(assess)
+    monkeypatch.setattr("src.agent.Coordinator", lambda: Coordinator(model=model))
+    result = offline_notebook["run_live"]()
     assert not model.decisions
-    result = namespace["result"]
     assert Path(result.html_path) == directory / "report" / "runs" / "notebook.html"
     assert Path(result.html_path).is_file()
     assert (Path(result.artifacts_dir) / "delegation.jsonl").is_file()

@@ -3,5 +3,9 @@ pydantic==2.11.10
 python-dotenv==1.2.2
 pandas==2.3.3
 matplotlib==3.10.9
+pillow==12.0.0
 beautifulsoup4==4.14.3
 pytest==9.1.1
+ipykernel==7.0.1
+nbconvert==7.17.2
+jupyterlab==4.6.6

@@ -293,7 +293,8 @@ class CsvAnalysis:
                 label = group_label if len(metrics) == 1 else f"{group_label} · {label}"
             heights = values.reindex(categories).to_numpy(dtype=float, na_value=math.nan)
             if request.kind == "line":
-                axes.plot(categories, heights, marker="o", label=label)
+                style = ("-", "--", "-.", ":")[(index // 10) % 4]
+                axes.plot(categories, heights, marker="o", linestyle=style, label=label)
             else:
                 width = 0.8 / len(series)
                 positions = [i + width * (index - (len(series) - 1) / 2) for i in range(len(categories))]
@@ -304,7 +305,7 @@ class CsvAnalysis:
         axes.set(title=fill(request.title, width=72), xlabel=request.x_label, ylabel=f"{request.y_label} ({unit})")
         axes.grid(axis="y", alpha=0.25)
         if len(series) > 1 or request.series:
-            axes.legend(title=request.legend_title)
+            axes.legend(title=request.legend_title, loc="center left", bbox_to_anchor=(1, 0.5))
 
         chart_id = uuid4().hex
         relative_path = Path(child_id) / f"{chart_id}.png"
