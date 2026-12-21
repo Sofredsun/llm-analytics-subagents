@@ -55,33 +55,40 @@ def _download(request: Request, operation: str) -> tuple[bytes | None, Message]:
         raise WebToolError(f"{operation}_{kind}") from None
 
 
-def search(provider: str, query: str) -> SearchResult:
-    if provider == "disabled":
-        raise WebToolError("search_disabled")
-    if provider != "srezai":
-        raise ValueError("Unsupported search provider.")
-    query = SearchQuery(query=query).query
+def _srezai_json(endpoint: str, data: dict, operation: str) -> dict:
     try:
         token = required_env("SREZAI_API_KEY")
     except ValueError:
-        raise WebToolError("search_missing_token") from None
+        raise WebToolError(f"{operation}_missing_token") from None
 
     request = Request(
-        "https://srezai.ru/api/v1/search",
-        data=json.dumps({"query": query, "num": MAX_SEARCH_RESULTS}, ensure_ascii=False).encode("utf-8"),
+        f"https://srezai.ru/api/v1/{endpoint}",
+        data=json.dumps(data, ensure_ascii=False).encode("utf-8"),
         headers={
             "Accept": "application/json", "Content-Type": "application/json",
             "Authorization": f"Bearer {token}",
         },
         method="POST",
     )
-    body, _ = _download(request, "search")
+    body, _ = _download(request, operation)
     try:
         payload = json.loads(body)
-        entries = payload.get("results")
-        if not isinstance(entries, list):
-            raise TypeError
-    except (ValueError, TypeError, AttributeError):
+    except (ValueError, TypeError, RecursionError):
+        raise WebToolError(f"{operation}_invalid_response") from None
+    if not isinstance(payload, dict):
+        raise WebToolError(f"{operation}_invalid_response")
+    return payload
+
+
+def search(provider: str, query: str) -> SearchResult:
+    if provider == "disabled":
+        raise WebToolError("search_disabled")
+    if provider != "srezai":
+        raise ValueError("Unsupported search provider.")
+    query = SearchQuery(query=query).query
+    payload = _srezai_json("search", {"query": query, "num": MAX_SEARCH_RESULTS}, "search")
+    entries = payload.get("results")
+    if not isinstance(entries, list):
         raise WebToolError("search_invalid_response") from None
 
     hits = []
@@ -156,7 +163,43 @@ def _published_on(soup: BeautifulSoup) -> date | None:
     return None
 
 
-def read_page(request: PageRequest) -> PageResult:
+def read_page(request: PageRequest, *, provider: str = "disabled") -> PageResult:
+    try:
+        return _read_page_direct(request)
+    except WebToolError as error:
+        if provider != "srezai" or error.code not in {
+            "page_network_error", "page_timeout", "page_response_too_large",
+        }:
+            raise
+    return _read_page_via_srezai(request)
+
+
+def _read_page_via_srezai(request: PageRequest) -> PageResult:
+    url = urlsplit(str(request.url))._replace(fragment="").geturl()
+    # Провайдер выполняет проверку DNS и перенаправление на своей стороне, даже если локальный DNS недоступен
+    payload = _srezai_json("read", {"url": url, "maxChars": MAX_PAGE_CHARS, "engine": "fast"}, "page_service")
+    meta = payload.get("meta") or {}
+    if not isinstance(meta, dict):
+        raise WebToolError("page_service_invalid_response")
+    if (
+        meta.get("blocked") or meta.get("stub") or meta.get("contentQuality") == "thin"
+        or meta.get("outcome") in ("blocked", "thin")
+    ):
+        raise WebToolError("page_service_unreadable")
+    text = payload.get("markdown")
+    title = payload.get("title") or url
+    if not isinstance(text, str) or not text.strip() or not isinstance(title, str):
+        raise WebToolError("page_service_invalid_response")
+    try:
+        return PageResult(
+            url=payload.get("url", url), title=title[:MAX_TITLE_CHARS], text=text[:MAX_PAGE_CHARS],
+            truncated=payload.get("truncated") is True or len(text) > MAX_PAGE_CHARS, retrieved_via="srezai",
+        )
+    except ValidationError:
+        raise WebToolError("page_service_invalid_response") from None
+
+
+def _read_page_direct(request: PageRequest) -> PageResult:
     url = str(request.url)
     for _ in range(MAX_REDIRECTS + 1):
         url = _public_page_url(url)

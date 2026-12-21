@@ -112,6 +112,7 @@ class PageResult(Message):
     text: Name
     published_on: date | None = None
     truncated: bool = False
+    retrieved_via: Literal["direct", "srezai"] = "direct"
 
 
 class ResearchSource(Message):

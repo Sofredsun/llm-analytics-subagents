@@ -91,7 +91,63 @@ def test_read_page_extracts_text_metadata_and_final_url(monkeypatch):
     assert result.model_dump(mode="json") == {
         "url": "https://example.org/report?year=2020", "title": "Энергетический обзор",
         "text": "Германия Показатели за 2020 год.", "published_on": "2020-03-02", "truncated": False,
+        "retrieved_via": "direct",
     }
+
+
+@pytest.mark.parametrize(("direct_failure", "blocked"), [
+    ("timeout", False), ("dns", False), ("large", False), ("timeout", True),
+])
+def test_read_page_uses_srezai_after_direct_failure(monkeypatch, direct_failure, blocked):
+    source = "https://example.org/report"
+    if direct_failure == "dns":
+        def unavailable_dns(host, *args, **kwargs):
+            assert host == "example.org"
+            raise socket.gaierror("DNS unavailable")
+
+        monkeypatch.setattr(socket, "getaddrinfo", unavailable_dns)
+    monkeypatch.setattr(web, "MAX_RESPONSE_BYTES", 512)
+
+    def respond(request, *, timeout):
+        if request.full_url == source:
+            assert request.get_header("Authorization") is None
+            if direct_failure == "large":
+                return Response(b"x" * 513, "text/html")
+            raise TimeoutError
+        assert request.full_url == "https://srezai.ru/api/v1/read"
+        assert request.get_header("Authorization") == "Bearer controlled-key"
+        assert json.loads(request.data) == {"url": source, "maxChars": web.MAX_PAGE_CHARS, "engine": "fast"}
+        return Response(json.dumps({
+            "url": "https://example.org/published",
+            "title": "Energy report",
+            "markdown": "# Energy report\nYearly generation figures.",
+            "truncated": True,
+            "meta": {"outcome": "blocked" if blocked else "ok"},
+        }).encode())
+
+    monkeypatch.setattr(web, "_open", respond)
+    request = PageRequest(url=source + "#figures")
+    if blocked:
+        with pytest.raises(web.WebToolError, match="^page_service_unreadable$"):
+            web.read_page(request, provider="srezai")
+    else:
+        page = web.read_page(request, provider="srezai")
+        assert str(page.url) == "https://example.org/published"
+        assert page.retrieved_via == "srezai"
+        assert page.truncated and "Yearly generation figures." in page.text
+
+
+def test_read_page_does_not_fall_back_after_access_refused(monkeypatch):
+    source = "https://example.org/report"
+
+    def respond(request, **kwargs):
+        assert request.full_url == source
+        raise HTTPError(source, 403, "Forbidden", Message(), BytesIO())
+
+    monkeypatch.setattr(web, "_open", respond)
+    with pytest.raises(web.WebToolError, match="^page_http_error$") as error:
+        web.read_page(PageRequest(url=source), provider="srezai")
+    assert error.value.http_status == 403
 
 
 def test_read_plain_text_marks_truncation_and_has_no_publication_date(monkeypatch):

@@ -383,7 +383,10 @@ class Coordinator:
         else:
             evidence = tuple(item for item in inputs if isinstance(item.value, PageResult))
             provider = self.settings.search_provider if self.settings else "disabled"
-            handlers = {"search": lambda args: search(provider, args.query), "read_page": read_page}
+            handlers = {
+                "search": lambda args: search(provider, args.query),
+                "read_page": lambda args: read_page(args, provider=provider),
+            }
         handlers.update({name: self.child_tools[name] for name in handlers if name in self.child_tools})
         child.start(context)
         child.record(
