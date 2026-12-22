@@ -1,0 +1,11 @@
+{
+  "csv": "data/energy_deu_fra_pol_2010_2023.csv",
+  "csv_sha256": "c8e5275a98eeeb36a69165a161011b39968f4a29ccac21af213a6b945c97c74f",
+  "requests_file": "report/requests.json",
+  "model": "qwen3.8-27b",
+  "batch": "lab03-20261219T194137Z-b25e5205380d",
+  "scenario": "02_comparison",
+  "request_key": "compare_years",
+  "request": "Сравни структуру генерации в Германии, Франции и Польше в 2020 и 2023 годах. Оцени изменения долей угля, газа, атомной энергии и ВИЭ и найди сведения, которые помогают понять различия между странами",
+  "search_provider": "srezai"
+}

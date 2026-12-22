@@ -1,0 +1,11 @@
+{
+  "csv": "data/energy_deu_fra_pol_2010_2023.csv",
+  "csv_sha256": "c8e5275a98eeeb36a69165a161011b39968f4a29ccac21af213a6b945c97c74f",
+  "requests_file": "report/requests.json",
+  "model": "qwen3.8-27b",
+  "batch": "lab03-20261220T195047Z-5a5d42887a3f",
+  "scenario": "01_full",
+  "request_key": "full_report",
+  "request": "Сравни структуру выработки электроэнергии в Германии, Франции и Польше с 2010 по 2023 год. Покажи динамику долей основных источников, выдели заметные изменения и найди сведения о событиях или решениях, которые могли на них повлиять",
+  "search_provider": "srezai"
+}
